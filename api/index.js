@@ -9,23 +9,21 @@ const QRCode = require('qrcode');
 const axios = require('axios');
 const mysql = require('mysql2/promise');
 const session = require('express-session');
+const fs = require('fs');
 
-
-
-
+// WA status
 let currentQR = null;
 let isConnected = false;
 let connectedNumber = null;
 
-// ✅ Import route 
-const authRoutes = require('./auth');
-const crudRoutes = require('./crud');
+// ✅ Import route (path keluar dari api/)
+const authRoutes = require('../auth');
+const crudRoutes = require('../crud');
 
-
-// ✅ Database pool (lebih cepat)
+// ✅ Database pool
 const db = mysql.createPool({
     host: process.env.DB_HOST,
-    port: process.env.DB_PORT, // <— ini kalau beda port
+    port: process.env.DB_PORT,
     user: process.env.DB_USER,
     password: process.env.DB_PASS,
     database: process.env.DB_NAME,
@@ -34,59 +32,43 @@ const db = mysql.createPool({
     queueLimit: 0
 });
 
-
-// ✅ Simpan session WA (tidak hapus auth)
+// ✅ Simpan session WA
 const client = new Client({
     authStrategy: new LocalAuth({ dataPath: path.join(__dirname, '.wwebjs_auth') })
 });
 
-// ✅ EJS setup
+// ✅ EJS setup (relative ke root project)
 app.set('view engine', 'ejs');
-app.set('views', path.join(__dirname, 'views'));
+app.set('views', path.join(__dirname, '../views'));
 app.use(express.urlencoded({ extended: true }));
-app.use(express.static(path.join(__dirname, 'public')));
-
+app.use(express.static(path.join(__dirname, '../public')));
 
 app.use(session({
-    secret: 'rahasia-super-aman', // ganti dengan string random
+    secret: 'rahasia-super-aman',
     resave: false,
     saveUninitialized: false
 }));
 
-// Middleware untuk proteksi route
+// Middleware proteksi route
 app.use((req, res, next) => {
-    // Kalau sudah login, lanjut
-    if (req.session.user) {
+    if (req.session.user || req.path === '/login' || req.path === '/') {
         return next();
     }
-
-    // Boleh akses halaman login dan /
-    if (req.path === '/login' || req.path === '/') {
-        return next();
-    }
-
-    // Kalau belum login, redirect ke login
     res.redirect('/login');
 });
-
 
 app.use('/', authRoutes);
 app.use('/', crudRoutes);
 
-
-
-
-
-
 // ===============================
-// SYSTEM PROMPT (pakai cache)
+// SYSTEM PROMPT CACHE
 // ===============================
 let promptCache = { data: null, lastUpdate: 0 };
 
 async function getSystemPrompt() {
     const now = Date.now();
     if (promptCache.data && (now - promptCache.lastUpdate) < 60000) {
-        return promptCache.data; // pakai cache 1 menit
+        return promptCache.data;
     }
 
     const [introRows] = await db.query(`SELECT prompt FROM system_prompt ORDER BY id DESC LIMIT 1`);
@@ -150,7 +132,6 @@ client.on('message', async (message) => {
 
     if (!chatHistory[userId]) chatHistory[userId] = [];
     chatHistory[userId].push({ role: 'user', content: userMessage });
-
     if (chatHistory[userId].length > 10) {
         chatHistory[userId] = chatHistory[userId].slice(-10);
     }
@@ -185,7 +166,6 @@ client.on('message', async (message) => {
         ];
 
         const isIrrelevant = irrelevantTriggers.some(t => reply.toLowerCase().includes(t.toLowerCase()));
-
         const finalReply = isIrrelevant
             ? `😊 Untuk bantuan lebih lanjut, silakan hubungi admin: 👉 https://wa.me/6289516042702`
             : ringkasJawaban(reply);
@@ -197,7 +177,6 @@ client.on('message', async (message) => {
                     nomer,
                     userMessage
                 ]);
-                console.log('📝 Pesan tidak terjawab disimpan:', userMessage);
             } catch (err) {
                 console.error('❌ Gagal simpan pesan tidak terjawab:', err.message);
             }
@@ -222,56 +201,30 @@ app.get('/unanswered', async (req, res) => {
         const [rows] = await db.query('SELECT * FROM unanswered_messages ORDER BY created_at DESC');
         res.render('unanswered', { messages: rows });
     } catch (err) {
-        console.error('❌ Gagal ambil data unanswered_messages:', err.message);
         res.status(500).send('Terjadi kesalahan saat mengambil data.');
     }
 });
 
 app.get('/connect', (req, res) => {
-    res.render('connect', {
-        qr: currentQR,
-        isConnected,
-        connectedNumber
-    });
+    res.render('connect', { qr: currentQR, isConnected, connectedNumber });
 });
-
-const fs = require('fs');
 
 app.post('/reset-auth', async (req, res) => {
     try {
         const authPath = path.join(__dirname, '.wwebjs_auth');
-
-        // Stop dulu client
         await client.destroy();
-        console.log('🛑 Client WhatsApp dimatikan.');
-
-        // Hapus folder auth
         if (fs.existsSync(authPath)) {
             fs.rmSync(authPath, { recursive: true, force: true });
-            console.log('🧹 Folder .wwebjs_auth berhasil dihapus.');
         }
-
-        // Reset variabel status
         currentQR = null;
         isConnected = false;
         connectedNumber = null;
-
-        // Start ulang client
         client.initialize();
-        console.log('♻️ Client WhatsApp diinisialisasi ulang.');
-
         res.redirect('/connect');
     } catch (err) {
-        console.error('❌ Gagal reset auth:', err.message);
         res.status(500).send('Gagal reset auth.');
     }
 });
 
-
-
-// ===============================
-// START SERVER
-// ===============================
-app.listen(3000, () => {
-    console.log('🌐 Server berjalan di http://localhost:3000');
-});
+// ✅ Untuk Vercel, jangan listen — export default app
+module.exports = app;
